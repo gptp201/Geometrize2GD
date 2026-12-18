@@ -1,8 +1,6 @@
 name: Build Geode Mod (iOS)
 on:
   workflow_dispatch:
-  push:
-    branches: [ "**" ]
 
 jobs:
   build-ios:
