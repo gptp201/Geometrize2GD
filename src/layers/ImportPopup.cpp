@@ -114,9 +114,13 @@ bool ImportPopup::init(CCPoint selectedObjectPos) {
     this->m_drawScaleInput->setString("1");
     this->m_drawScaleInput->setID("draw-input");
     this->m_drawScaleInput->setPosition({this->m_popupSize.width / 2 + 65.f, this->m_popupSize.height / 2 - 15.f});
-    this->m_drawScaleInput->getInputNode()->setLabelPlaceholderScale(0.5);
-    this->m_drawScaleInput->getInputNode()->setMaxLabelScale(0.6);
-    this->m_drawScaleInput->setDelegate(static_cast<TextInputDelegate*>(this));
+    this->m_drawScaleInput->setCallback([this](std::string const& str) {
+        auto num = utils::numFromString<float>(str);
+        if (num.isErr() || num.unwrap() <= 0) {
+            return;
+        }
+        this->m_drawScale = num.unwrap();
+    });
 
     this->m_zLayerInput = TextInput::create(50.f, "Int", "bigFont.fnt");
     this->m_zLayerInput->setCommonFilter(CommonFilter::Int);
@@ -124,9 +128,13 @@ bool ImportPopup::init(CCPoint selectedObjectPos) {
     this->m_zLayerInput->setString("0");
     this->m_zLayerInput->setID("zlayer-input");
     this->m_zLayerInput->setPosition({this->m_popupSize.width / 2 - 65.f, this->m_popupSize.height / 2 - 15.f});
-    this->m_zLayerInput->getInputNode()->setLabelPlaceholderScale(0.6);
-    this->m_zLayerInput->getInputNode()->setMaxLabelScale(0.6);
-    this->m_zLayerInput->setDelegate(static_cast<TextInputDelegate*>(this));
+    this->m_zLayerInput->setCallback([this](std::string const& str) {
+        auto num = utils::numFromString<int>(str);
+        if (num.isErr()) {
+            return;
+        }
+        this->m_zOrderOffset = num.unwrap();
+    });
 
     this->m_parsedView->addChild(this->m_fileLabel);
     this->m_parsedView->addChild(this->m_countLabel);
@@ -180,13 +188,12 @@ void ImportPopup::onHelp(CCObject*) {
         "No", "Yes",
         [](auto* self, bool btn2) {
             if (btn2)
-                geode::utils::web::openLinkInBrowser("https://github.com/lawr0ne/Geometrize2GD/wiki/Usage-Guide");
+                geode::utils::web::openLinkInBrowser("https://github.com");
         }
     );
 }
 
 void ImportPopup::importJSON(CCObject*) {
-    // Setting file pick options
     file::FilePickOptions::Filter json_file = {
         .description = "Geometrize JSON Output",
         .files = {"*.json"}
@@ -203,7 +210,7 @@ void ImportPopup::importJSON(CCObject*) {
     this->m_pickHolder.spawn(
         file::pick(file::PickMode::OpenFile, options),
         [this](file::PickResult result) {
-            this->onFilePicked(result);
+            this->onFilePicked(std::move(result));
         }
     );
 }
@@ -215,7 +222,6 @@ void ImportPopup::onFilePicked(file::PickResult result) {
         this->m_allowedExit = true;
     });
 
-    // Checks does Result is empty or not
     if (result.isErr()) {
         return Notification::create(
             fmt::format("Failed to open the file. Error: {}", result.err()),
@@ -223,14 +229,14 @@ void ImportPopup::onFilePicked(file::PickResult result) {
         )->show();
     }
 
-    auto path = result.unwrap();
+    auto path = std::move(result).unwrap();
     if (!path.has_value()) {
         return;
     }
 
-    this->m_filename = path->filename().string();
+    this->m_filename = std::string(path->filename().native());
 
-    if (!path->string().ends_with(".json")) {
+    if (!path->native().ends_with(".json")) {
         return Notification::create(
             "Wrong file format. It must be a .json file!",
             NotificationIcon::Error
@@ -259,174 +265,115 @@ void ImportPopup::onFilePicked(file::PickResult result) {
     };
 
     this->m_parseHolder.spawn(
-        ImportPopup::parseJSON(*path, parse_options),
+        ImportPopup::parseJSON(std::move(*path), parse_options),
         [this](std::optional<core::json2gdo::ParseResult> result) {
-            this->onJSONParsed(result);
+            this->onJSONParsed(std::move(result));
         }
     );
 }
 
-arc::Future<std::optional<core::json2gdo::ParseResult>> ImportPopup::parseJSON(std::filesystem::path path, core::json2gdo::ParseOptions options) {
-    auto handle = async::runtime().spawnBlocking<Result<matjson::Value>>([path]() {
+arc::Future<std::optional<core::json2gdo::ParseResult>> ImportPopup::parseJSON(asp::fs::Path path, core::json2gdo::ParseOptions options) {
+    auto jsonResult = co_await async::runtime().spawnBlocking<Result<matjson::Value>>([path = std::move(path)]() mutable {
         return geode::utils::file::readJson(path);
     });
-    auto jsonResult = co_await handle;
 
     if (jsonResult.isErr()) {
         geode::queueInMainThread([]() {
             Notification::create(
                 "Failed to parse the file! It may not follow the guide.",
-                NotificationIcon::Error
-            )->show();
-        });
-
-        co_return std::optional<core::json2gdo::ParseResult>(std::nullopt);
-    }
-
-    auto json = jsonResult.unwrap();
-
-    if (auto temp = json["shapes"].asArray())
-        json = temp.unwrap();
-    else if (auto temp = json.asArray())
-       json = temp.unwrap();
-    else {
-        geode::queueInMainThread([]() {
-            Notification::create(
-                "Failed to parse the file! It may not follow the guide.",
-                NotificationIcon::Error
-            )->show();
-        });
-
-        co_return std::optional<core::json2gdo::ParseResult>(std::nullopt);
-    }
-
-    auto parseResult = co_await core::json2gdo::asyncParse(json, options);
-    co_return std::optional(parseResult);
+                NotificationIcon::Error)
+                ->show();
+});
+co_return std::optionalcore::json2gdo::ParseResult(std::nullopt);
 }
-
-void ImportPopup::onJSONParsed(std::optional<core::json2gdo::ParseResult> result) {
-    auto enableBtns = ScopeExit([this]() {
-        this->m_buttonMenu->setEnabled(true);
-        this->m_parsedViewMenu->setEnabled(true);
-        this->m_allowedExit = true;
-    });
-
-    this->m_parsingText->setVisible(false);
-    this->m_parsingText->stopActionByTag(0);
-
-    if (!result.has_value()) {
-        if (this->m_state == State::SelectJson) {
-            this->m_selectBtn->setVisible(true);
-        } else if (this->m_state == State::ParsedJson) {
-            this->m_parsedView->setVisible(true);
-        }
-
-        return;
-    }
-
-    auto fileText = fmt::format("File: {}", this->m_filename);
-    this->m_fileLabel->setString(fileText.c_str());
-    this->m_fileLabel->limitLabelWidth(this->m_popupSize.width - 10, 0.45f, 0.2f);
-
-    this->m_objsString = result->objects;
-    this->m_objsCount = result->objectsCount;
-
-    auto countText = fmt::format("Objects: {}", this->m_objsCount);
-    this->m_countLabel->setCString(countText.c_str());
-    this->m_parsedView->setVisible(true);
-    this->m_state = State::ParsedJson;
-
-    Notification::create(
-        "File is parsed.",
-        NotificationIcon::Success
-    )->show();
+auto json = jsonResult.unwrap();
+if (auto temp = json["shapes"].asArray())
+json = temp.unwrap();
+else if (auto temp = json.asArray())
+json = temp.unwrap();
+else {
+geode::queueInMainThread( {
+Notification::create(
+"Failed to parse the file! It may not follow the guide.",
+NotificationIcon::Error
+)->show();
+});
+co_return std::optionalcore::json2gdo::ParseResult(std::nullopt);
 }
-
+auto parseResult = co_await core::json2gdo::asyncParse(json, options);
+co_return std::optional(parseResult);
+}
+void ImportPopup::onJSONParsed(std::optionalcore::json2gdo::ParseResult result) {
+auto enableBtns = ScopeExit(this {
+this->m_buttonMenu->setEnabled(true);
+this->m_parsedViewMenu->setEnabled(true);
+this->m_allowedExit = true;
+});
+this->m_parsingText->setVisible(false);
+this->m_parsingText->stopActionByTag(0);
+if (!result.has_value()) {
+if (this->m_state == State::SelectJson) {
+this->m_selectBtn->setVisible(true);
+} else if (this->m_state == State::ParsedJson) {
+this->m_parsedView->setVisible(true);
+}
+return;
+}
+auto fileText = fmt::format("File: {}", this->m_filename);
+this->m_fileLabel->setString(fileText.c_str());
+this->m_fileLabel->limitLabelWidth(this->m_popupSize.width - 10, 0.45f, 0.2f);
+this->m_objsString = result->objects;
+this->m_objsCount = result->objectsCount;
+auto countText = fmt::format("Objects: {}", this->m_objsCount);
+this->m_countLabel->setCString(countText.c_str());
+this->m_parsedView->setVisible(true);
+this->m_state = State::ParsedJson;
+Notification::create(
+"File is parsed.",
+NotificationIcon::Success
+)->show();
+}
 // Checks does object count is bigger than 5k. If so, it shows a warning
 void ImportPopup::checkAlert(CCObject*) {
-    if (this->m_objsCount < 5000) {
-        return this->place();
-    }
-
-    geode::createQuickPopup(
-        "Alert",
-        "This will place more than <cy>5000 objects</c>\nAre you sure?",
-        "No", "Yes",
-        [this](auto, bool btn2) {
-            if (btn2) {
-                this->place();
-            }
-        }
-    );
+if (this->m_objsCount < 5000) {
+return this->place();
 }
-
+geode::createQuickPopup(
+"Alert",
+"This will place more than 5000 objects\nAre you sure?",
+"No", "Yes",
+[this](auto, bool btn2) {
+if (btn2) {
+this->place();
+}
+}
+);
+}
 // Places the objects inside GD Editor
 void ImportPopup::place() {
-    // Checking does it has parsed any objects
-    if (this->m_objsString.empty()) {
-        Notification::create(
-            "No objects added.",
-            NotificationIcon::Error
-        )->show();
-        return this->onClose(nullptr);
-    }
-
-    // Getting both LevelEditorLayer and EditorUI
-    auto activeEditorLayer = LevelEditorLayer::get();
-    auto activeEditorUI = activeEditorLayer->m_editorUI;
-
-    // Deleting selected objects
-    activeEditorUI->onDeleteSelected(nullptr);
-
-    // Create objects from string and flip Y-axis
-    auto objectsArray = activeEditorLayer->createObjectsFromString(this->m_objsString.c_str(), true, true);
-    activeEditorUI->flipObjectsY(objectsArray);
-
-    // Add to undo stack and select objects
-    activeEditorLayer->m_undoObjects->addObject(UndoObject::createWithArray(objectsArray, UndoCommand::Paste));
-    activeEditorUI->selectObjects(objectsArray, true);
-
-    // Update UI and notify user
-    activeEditorUI->updateButtons();
-    Notification::create(
-        "Successfully converted to gd objects!",
-        NotificationIcon::Success
-    )->show();
-
-    // Closing the popup
-    this->keyBackClicked();
+if (this->m_objsString.empty()) {
+Notification::create(
+"No objects added.",
+NotificationIcon::Error
+)->show();
+return this->onClose(nullptr);
 }
-
-// Checks the value inside inputs to avoid unwanted crashes
-void ImportPopup::textChanged(CCTextInputNode *p0) {
-    if (p0 == this->m_drawScaleInput->getInputNode()) {
-        auto num = utils::numFromString<float>(p0->getString());
-        if (num.isErr()) {
-            return p0->setLabelNormalColor(ccc3(255,0,0));
-        }
-
-        auto numUn = num.unwrap();
-        if (numUn <= 0) {
-            return p0->setLabelNormalColor(ccc3(255,0,0));
-        }
-
-        p0->setLabelNormalColor(ccc3(255,255,255));
-        this->m_drawScale = numUn;
-    } else if (p0 == this->m_zLayerInput->getInputNode()) {
-        auto num = utils::numFromString<int>(p0->getString());
-
-        if (num.isErr()) {
-            return p0->setLabelNormalColor(ccc3(255,0,0));
-        }
-
-        auto numUn = num.unwrap();
-        p0->setLabelNormalColor(ccc3(255,255,255));
-        this->m_zOrderOffset = numUn;
-    }
+auto activeEditorLayer = LevelEditorLayer::get();
+auto activeEditorUI = activeEditorLayer->m_editorUI;
+activeEditorUI->onDeleteSelected(nullptr);
+auto objectsArray = activeEditorLayer->createObjectsFromString(this->m_objsString.c_str(), true, true);
+activeEditorUI->flipObjectsY(objectsArray);
+activeEditorLayer->m_undoObjects->addObject(UndoObject::createWithArray(objectsArray, UndoCommand::Paste));
+activeEditorUI->selectObjects(objectsArray, true);
+activeEditorUI->updateButtons();
+Notification::create(
+"Successfully converted to gd objects!",
+NotificationIcon::Success
+)->show();
+this->keyBackClicked();
 }
-
 void ImportPopup::keyBackClicked() {
-    if (this->m_allowedExit) {
-        Popup::keyBackClicked();
-    }
+if (this->m_allowedExit) {
+Popup::keyBackClicked();
+}
 }
