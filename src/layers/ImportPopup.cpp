@@ -281,9 +281,9 @@ arc::Future<std::optional<core::json2gdo::ParseResult>> ImportPopup::parseJSON(a
         geode::queueInMainThread([]() {
             Notification::create(
                 "Failed to parse the file! It may not follow the guide.",
-                NotificationIcon::Error)
-                ->show();
-});
+                NotificationIcon::Error
+            )->show();
+       });
 co_return std::optionalcore::json2gdo::ParseResult(std::nullopt);
 }
 auto json = jsonResult.unwrap();
